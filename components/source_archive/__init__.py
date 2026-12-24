@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -9,11 +10,23 @@ import re
 import subprocess
 from urllib.parse import urlsplit, urlunsplit
 import zipfile
+import zlib
 
 import esphome.codegen as cg
+from esphome.components import web_server, web_server_base
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_JS_INCLUDE, __version__ as ESPHOME_VERSION
-from esphome.core import CORE, EsphomeError
+from esphome.const import (
+    CONF_CSS_INCLUDE,
+    CONF_CSS_URL,
+    CONF_ID,
+    CONF_JS_INCLUDE,
+    CONF_JS_URL,
+    CONF_LOCAL,
+    CONF_VERSION,
+    CONF_WIFI,
+    __version__ as ESPHOME_VERSION,
+)
+from esphome.core import CORE, CoroPriority, EsphomeError, coroutine_with_priority
 import esphome.final_validate as fv
 
 CODEOWNERS = ["@borisfeldman"]
@@ -121,7 +134,29 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _generate_button_script(download_path: str) -> Path:
+def _local_v3_script() -> str:
+    # Use the exact frontend shipped with this ESPHome installation, without
+    # downloading a potentially different version or embedding the UI twice.
+    header = Path(web_server.__file__).with_name("server_index_v3.h")
+    try:
+        source = header.read_text(encoding="utf-8")
+        array = re.search(r"\bINDEX_GZ\[\][^=]*=\s*\{([^}]*)\}", source)
+        if not array:
+            raise ValueError("missing INDEX_GZ")
+        data = bytes.fromhex("".join(re.findall(r"0x([0-9a-fA-F]{2})", array[1])))
+        html = gzip.decompress(data).decode("utf-8")
+        scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.DOTALL)
+        if len(scripts) != 1 or not scripts[0].strip():
+            raise ValueError("expected one inline web interface script")
+        return scripts[0]
+    except (OSError, EOFError, ValueError, zlib.error) as err:
+        raise cv.Invalid(
+            f"Cannot add the download button to ESPHome's local v3 interface "
+            f"({header.name}): {err}"
+        ) from err
+
+
+def _generate_button_script(download_path: str, frontend: str = "") -> Path:
     bundled = Path(__file__).parent / BUTTON_SCRIPT
     script, replaced = _DOWNLOAD_PATH_RE.subn(
         f"const DOWNLOAD_PATH = {json.dumps(download_path)};",
@@ -130,19 +165,41 @@ def _generate_button_script(download_path: str) -> Path:
     if replaced != 1:
         raise cv.Invalid(f"could not set DOWNLOAD_PATH in {BUTTON_SCRIPT}")
 
+    if frontend:
+        # Keep the button's declarations separate from the minified module's.
+        script = f"{frontend}\n;\n{{\n{script}\n}}\n"
+
     # web_server reads js_include off the filesystem, so the script has to land somewhere.
-    generated = CORE.relative_internal_path("source_archive", BUTTON_SCRIPT)
+    generated = CORE.relative_internal_path("source_archive", CORE.name, BUTTON_SCRIPT)
     generated.parent.mkdir(parents=True, exist_ok=True)
     generated.write_text(script, encoding="utf-8")
     return generated
+
+
+@coroutine_with_priority(CoroPriority.WEB + 1)
+async def _use_local_module() -> None:
+    # Wait until after AP validation (which reserves DNS sockets), but run
+    # before web_server chooses its index. Preserve its captive portal setup.
+    server = CORE.config[WEB_SERVER_DOMAIN]
+    if hasattr(web_server, "serve_captive") and web_server.serve_captive(
+        server, CORE.config
+    ):
+        cg.add_define("USE_WEBSERVER_CAPTIVE")
+        web_server_base.add_captive_dns_library()
+
+    server[CONF_LOCAL] = False
+    server[CONF_JS_URL] = ""
+    server[CONF_CSS_URL] = ""
+    server.pop(CONF_CSS_INCLUDE, None)
 
 
 def _final_validate(config):
     if not config[CONF_DOWNLOAD_BUTTON]:
         return config
 
-    web_server_config = fv.full_config.get()[WEB_SERVER_DOMAIN]
-    if CONF_JS_INCLUDE in web_server_config:
+    full_config = fv.full_config.get()
+    server = full_config[WEB_SERVER_DOMAIN]
+    if CONF_JS_INCLUDE in server:
         raise cv.Invalid(
             f"'{CONF_DOWNLOAD_BUTTON}' points web_server's '{CONF_JS_INCLUDE}' at a "
             f"generated script, but '{CONF_JS_INCLUDE}' is already set and web_server "
@@ -150,8 +207,21 @@ def _final_validate(config):
             f"to your own script, or remove '{CONF_JS_INCLUDE}'."
         )
 
-    web_server_config[CONF_JS_INCLUDE] = str(
-        _generate_button_script(config[CONF_DOWNLOAD_PATH])
+    frontend = ""
+    # Recent ESPHome releases also select local mode implicitly for AP-only WiFi.
+    local = (
+        web_server.serve_local(server, full_config.get(CONF_WIFI))
+        if hasattr(web_server, "serve_local")
+        else server.get(CONF_LOCAL, False)
+    )
+    if server[CONF_VERSION] == 3 and local:
+        # The embedded index ignores js_include. Serve both scripts together
+        # through the standard index's /0.js instead.
+        frontend = _local_v3_script()
+        CORE.add_job(_use_local_module)
+
+    server[CONF_JS_INCLUDE] = str(
+        _generate_button_script(config[CONF_DOWNLOAD_PATH], frontend)
     )
     return config
 
@@ -289,7 +359,7 @@ def _git_file_metadata(source_path: Path, config_repo_root: Path) -> dict:
         else None
     )
 
-    if repo_root != config_repo_root or repository_path is None:
+    if repo_root is None or repo_root != config_repo_root or repository_path is None:
         return {"status": "outside_repository", "tracked": False}
 
     tracked = _git_file_is_tracked(repo_root, repository_path)

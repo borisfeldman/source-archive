@@ -326,6 +326,8 @@ Set `download_button`, and a floating **Download source** button appears on the 
 
 ```yaml
 web_server:
+  version: 3
+  local: true  # Optional: serve the interface from the device, even without internet.
 
 source_archive:
   download_button: true
@@ -338,8 +340,12 @@ script with your `download_path` already substituted, writes it into ESPHome's i
 directory, and points `web_server`'s `js_include` at it during final validation. Change
 `download_path` and the button follows.
 
-ESPHome serves the script as `/0.js` alongside the regular web interface script, so the
-standard UI keeps working.
+With the hosted interface, ESPHome serves the button as `/0.js` alongside the regular
+web interface script. The built-in offline page doesn't load `/0.js`. For **version 3**
+with `local: true` (including ESPHome's automatic AP-only mode), the component instead
+bundles the v3 interface from your ESPHome installation and the button into one `/0.js`
+served by the device. No separate frontend download is needed. ESPHome always serves
+this module with gzip compression, even if `compression: br` is configured.
 
 The button fetches the archive and checks the response before saving it. If the device
 answers with an error it turns red and reports **Source unavailable** rather than saving the
@@ -348,6 +354,9 @@ error response to disk; the reason is in the `title` attribute and the browser c
 ![The Download source button pinned to the corner of the device web interface, below the OTA Update section](images/download-source-button.png)
 
 ### Wiring the script up yourself
+
+Use this approach with the hosted interface (`local: false`). For offline v3, use
+`download_button: true` so the component can bundle the interface and button together.
 
 `web_server` accepts exactly one `js_include`. If you already use it for your own script,
 `download_button` fails validation rather than overwriting it — merge the button into your
