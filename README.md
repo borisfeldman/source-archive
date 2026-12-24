@@ -262,9 +262,10 @@ travels inside it: the recovered configuration asks for the exact component vers
 built the firmware.
 
 The component's own source cannot be archived — `external_components` places it under
-`.esphome/`, outside the configuration directory, where [files](#configuration-variables)
-is not allowed to reach. `SOURCE-MANIFEST.json` records the version instead, which is what
-tells you which tag to pin if the configuration never was:
+ESPHome's data directory, which [files](#configuration-variables) is not allowed to reach:
+`.esphome/` is rejected outright, and under the Home Assistant add-on the directory sits
+outside the configuration directory altogether. `SOURCE-MANIFEST.json` records the version
+instead, which is what tells you which tag to pin if the configuration never was:
 
 ```json
 {
@@ -287,10 +288,10 @@ INFO source_archive 1.3.0 embedded 3 files in bedroom-lamp-source.zip (2847 byte
 and the device repeats it on boot:
 
 ```
-[C][source_archive:060]: Source Archive:
-[C][source_archive:061]:   Download path: /source.zip
-[C][source_archive:062]:   Filename: bedroom-lamp-source.zip
-[C][source_archive:063]:   Size: 2847 bytes
+[C][source_archive:062]: Source Archive:
+[C][source_archive:063]:   Download path: /source.zip
+[C][source_archive:064]:   Filename: bedroom-lamp-source.zip
+[C][source_archive:065]:   Size: 2847 bytes
 ```
 
 ## Flash usage
